@@ -221,7 +221,15 @@
 
 "fun" @keyword.function
 
-(jump_expression) @keyword.return
+(jump_expression
+  [
+    "return"
+    "return@"
+    "continue"
+    "continue@"
+    "break"
+    "break@"
+  ] @keyword.return)
 
 (annotation
   "@" @attribute
