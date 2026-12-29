@@ -33,13 +33,21 @@ impl KotlinLSP {
             language_server_id,
             &zed::LanguageServerInstallationStatus::CheckingForUpdate,
         );
-        let release = zed::latest_github_release(
+        let release = match zed::latest_github_release(
             "Kotlin/kotlin-lsp",
             zed::GithubReleaseOptions {
                 require_assets: false,
                 pre_release: false,
             },
-        )?;
+        ) {
+            Ok(release) => release,
+            // Offline or rate limited: start the newest version we already have instead of failing.
+            Err(error) => {
+                let binary_path = newest_installed_binary().ok_or(error)?;
+                self.cached_binary_path = Some(binary_path.clone());
+                return Ok(binary_path);
+            }
+        };
 
         zed::set_language_server_installation_status(
             language_server_id,
@@ -56,6 +64,50 @@ impl KotlinLSP {
         self.cached_binary_path = Some(binary_path.clone());
         Ok(binary_path)
     }
+}
+
+/// The binary of the newest `kotlin-lsp-<version>` directory that is fully installed.
+fn newest_installed_binary() -> Option<String> {
+    let prefix = format!("{}-", KotlinLSP::LANGUAGE_SERVER_ID);
+    fs::read_dir(".")
+        .ok()?
+        .filter_map(|entry| {
+            let name = entry.ok()?.file_name().into_string().ok()?;
+            let version = name.strip_prefix(&prefix)?.to_string();
+            let parts = version
+                .split('.')
+                .map(|part| part.parse::<u64>().ok())
+                .collect::<Option<Vec<_>>>()?;
+            let binary_path = binary_path(&version);
+            fs::metadata(&binary_path)
+                .is_ok_and(|metadata| metadata.is_file())
+                .then_some((parts, binary_path))
+        })
+        .max_by(|(a, _), (b, _)| a.cmp(b))
+        .map(|(_, binary_path)| binary_path)
+}
+
+fn extension_dir(version: &str) -> String {
+    format!(
+        "{server_id}-{version}",
+        server_id = KotlinLSP::LANGUAGE_SERVER_ID
+    )
+}
+
+fn binary_path(version: &str) -> String {
+    let (os, _) = zed_extension_api::current_platform();
+    let extension_dir = extension_dir(version);
+    let target_dir = match os {
+        zed::Os::Windows => extension_dir,
+        _ => format!("{extension_dir}/kotlin-server-{version}"),
+    };
+    format!(
+        "{target_dir}/bin/intellij-server{exe_suffix}",
+        exe_suffix = match os {
+            zed::Os::Windows => ".exe",
+            _ => "",
+        }
+    )
 }
 
 fn download_from_teamcity(version: &str) -> Result<String> {
@@ -86,23 +138,8 @@ fn download_from_teamcity(version: &str) -> Result<String> {
         "https://download.jetbrains.com/language-server/kotlin-server/{version}/{asset_name}"
     );
 
-    let extension_dir = format!(
-        "{server_id}-{version}",
-        server_id = KotlinLSP::LANGUAGE_SERVER_ID
-    );
-
-    let target_dir = match os {
-        zed::Os::Windows => extension_dir.clone(),
-        _ => format!("{extension_dir}/kotlin-server-{version}"),
-    };
-
-    let binary_path = format!(
-        "{target_dir}/bin/intellij-server{exe_suffix}",
-        exe_suffix = match os {
-            zed::Os::Windows => ".exe",
-            _ => "",
-        }
-    );
+    let extension_dir = extension_dir(version);
+    let binary_path = binary_path(version);
 
     if !fs::metadata(&extension_dir).is_ok_and(|metadata| metadata.is_dir()) {
         let downloaded_file_type = match os {
